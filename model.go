@@ -3,6 +3,7 @@ package ant
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 )
 
 // Message is a sealed interface for all model message variants.
@@ -58,6 +59,134 @@ type ReasoningMessage struct {
 
 func (ReasoningMessage) message() {}
 
+// Messages is a list of Message values. It marshals cleanly to JSON,
+// tagging each message with its kind so it can be decoded back to the
+// correct concrete type.
+type Messages []Message
+
+// messageKind tags a Message's concrete type for JSON encoding.
+type messageKind string
+
+const (
+	kindUser       messageKind = "user"
+	kindAssistant  messageKind = "assistant"
+	kindSystem     messageKind = "system"
+	kindToolCall   messageKind = "tool_call"
+	kindToolOutput messageKind = "tool_output"
+	kindReasoning  messageKind = "reasoning"
+)
+
+// messageEnvelope wraps a Message with the kind needed to decode it back
+// to its concrete type, since Message is a sealed interface.
+type messageEnvelope struct {
+	Kind messageKind     `json:"kind"`
+	Data json.RawMessage `json:"data"`
+}
+
+func kindOf(msg Message) (messageKind, error) {
+	switch msg.(type) {
+	case UserMessage:
+		return kindUser, nil
+	case AssistantMessage:
+		return kindAssistant, nil
+	case SystemMessage:
+		return kindSystem, nil
+	case ToolCallMessage:
+		return kindToolCall, nil
+	case ToolOutputMessage:
+		return kindToolOutput, nil
+	case ReasoningMessage:
+		return kindReasoning, nil
+	default:
+		return "", fmt.Errorf("ant: unknown message type %T", msg)
+	}
+}
+
+func (e messageEnvelope) decode() (Message, error) {
+	switch e.Kind {
+	case kindUser:
+		var m UserMessage
+		return m, json.Unmarshal(e.Data, &m)
+	case kindAssistant:
+		var m AssistantMessage
+		return m, json.Unmarshal(e.Data, &m)
+	case kindSystem:
+		var m SystemMessage
+		return m, json.Unmarshal(e.Data, &m)
+	case kindToolCall:
+		var m ToolCallMessage
+		return m, json.Unmarshal(e.Data, &m)
+	case kindToolOutput:
+		var m ToolOutputMessage
+		return m, json.Unmarshal(e.Data, &m)
+	case kindReasoning:
+		var m ReasoningMessage
+		return m, json.Unmarshal(e.Data, &m)
+	default:
+		return nil, fmt.Errorf("ant: unknown message kind %q", e.Kind)
+	}
+}
+
+// MarshalJSON encodes m, tagging each message with its kind so
+// UnmarshalJSON can decode it back to the correct concrete type.
+func (m Messages) MarshalJSON() ([]byte, error) {
+	envelopes := make([]messageEnvelope, len(m))
+	for i, msg := range m {
+		kind, err := kindOf(msg)
+		if err != nil {
+			return nil, err
+		}
+
+		data, err := json.Marshal(msg)
+		if err != nil {
+			return nil, err
+		}
+
+		envelopes[i] = messageEnvelope{Kind: kind, Data: data}
+	}
+
+	return json.Marshal(envelopes)
+}
+
+// UnmarshalJSON decodes JSON produced by MarshalJSON into m.
+func (m *Messages) UnmarshalJSON(data []byte) error {
+	var envelopes []messageEnvelope
+	if err := json.Unmarshal(data, &envelopes); err != nil {
+		return err
+	}
+
+	messages := make(Messages, len(envelopes))
+	for i, e := range envelopes {
+		msg, err := e.decode()
+		if err != nil {
+			return err
+		}
+		messages[i] = msg
+	}
+
+	*m = messages
+	return nil
+}
+
+// Pending returns the tool calls left unresolved in m.
+func (m Messages) Pending() []ToolCallMessage {
+	resolved := make(map[string]bool, len(m))
+	for _, msg := range m {
+		if out, ok := msg.(ToolOutputMessage); ok {
+			resolved[out.ToolCallID] = true
+		}
+	}
+
+	var pending []ToolCallMessage
+	for _, msg := range m {
+		if call, ok := msg.(ToolCallMessage); ok && !resolved[call.ToolCallID] {
+			pending = append(pending, call)
+		}
+	}
+
+	return pending
+}
+
 // ModelTool represents a model tool definition.
 type ModelTool struct {
 	Name        string
@@ -109,14 +238,14 @@ func (ObjectType) parameterType() {}
 
 // ModelRequest represents a request to the model.
 type ModelRequest struct {
-	Messages []Message
+	Messages Messages
 	Tools    []ModelTool
 }
 
 // ModelResponse represents a response from the model.
 type ModelResponse struct {
 	Done        bool
-	Messages    []Message
+	Messages    Messages
 	TotalTokens int
 }
 

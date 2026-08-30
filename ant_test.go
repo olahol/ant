@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/olahol/ant"
@@ -18,6 +19,12 @@ type echoArgs struct {
 func newEchoTool() *ant.Tool[echoArgs] {
 	return ant.NewTool("echo", "echoes x", func(_ context.Context, args echoArgs) (string, error) {
 		return "echo:" + args.X, nil
+	})
+}
+
+func newWaitTool() *ant.Tool[struct{}] {
+	return ant.NewTool("wait", "waits for a reply", func(_ context.Context, _ struct{}) (string, error) {
+		return "", ant.ErrPending
 	})
 }
 
@@ -261,6 +268,35 @@ func TestAgentRun(t *testing.T) {
 			},
 		},
 		{
+			desc: "pending tool call pauses the run",
+			model: &fakeModel{responses: []ant.ModelResponse{
+				{Done: false, Messages: []ant.Message{ant.ToolCallMessage{
+					ToolCallID: "call1",
+					Name:       "wait",
+					Arguments:  json.RawMessage(`{}`),
+				}}},
+			}},
+			opts:      []ant.AgentOption{ant.WithTools(newWaitTool())},
+			task:      "wait for a reply",
+			wantTurns: 1,
+			check: func(t *testing.T, res ant.Result) {
+				if !res.Pending {
+					t.Error("Pending = false, want true")
+				}
+				if _, found := findToolOutput(res.Messages, "call1"); found {
+					t.Error("tool output for call1 found, want none while pending")
+				}
+			},
+			checkEvents: func(t *testing.T, events []ant.TurnCompleteEvent) {
+				if len(events) != 1 {
+					t.Fatalf("len(events) = %d, want 1", len(events))
+				}
+				if _, ok := findToolOutput(events[0].TurnMessages, "call1"); ok {
+					t.Errorf("events[0].TurnMessages = %+v, want no tool output for call1", events[0].TurnMessages)
+				}
+			},
+		},
+		{
 			desc: "seeded system message is not duplicated",
 			model: &fakeModel{responses: []ant.ModelResponse{
 				{Done: true, Messages: []ant.Message{ant.AssistantMessage{Content: "hi"}}},
@@ -320,6 +356,117 @@ func TestAgentRun(t *testing.T) {
 				tC.checkEvents(t, events)
 			}
 		})
+	}
+}
+
+func TestAgentRunPendingThenResume(t *testing.T) {
+	t.Parallel()
+
+	waitModel := &fakeModel{responses: []ant.ModelResponse{
+		{Done: false, Messages: []ant.Message{ant.ToolCallMessage{
+			ToolCallID: "call1",
+			Name:       "wait",
+			Arguments:  json.RawMessage(`{}`),
+		}}},
+	}}
+
+	res1, err := ant.NewAgent(waitModel, ant.WithTools(newWaitTool())).Run(t.Context(), "wait for a reply")
+	if err != nil {
+		t.Fatalf("first run: unexpected error: %v", err)
+	}
+	if !res1.Pending {
+		t.Fatal("first run: Pending = false, want true")
+	}
+
+	// The caller looks up the pending call and supplies its reply, mimicking
+	// a webhook delivering the reply after an arbitrary delay.
+	pending := res1.Messages.Pending()
+	if len(pending) != 1 || pending[0].ToolCallID != "call1" {
+		t.Fatalf("Pending = %+v, want one call with ToolCallID=%q", pending, "call1")
+	}
+
+	replyModel := &fakeModel{responses: []ant.ModelResponse{
+		{Done: true, Messages: []ant.Message{ant.AssistantMessage{Content: "got it"}}},
+	}}
+
+	results := []ant.ToolOutputMessage{{ToolCallID: pending[0].ToolCallID, Content: "the reply"}}
+	res2, err := ant.NewAgent(replyModel, ant.WithTools(newWaitTool())).Resume(t.Context(), res1.Messages, results)
+	if err != nil {
+		t.Fatalf("resumed run: unexpected error: %v", err)
+	}
+	if res2.Pending {
+		t.Error("resumed run: Pending = true, want false")
+	}
+	if res2.Output != "got it" {
+		t.Errorf("resumed run: Output = %q, want %q", res2.Output, "got it")
+	}
+}
+
+func TestAgentResumeValidatesResults(t *testing.T) {
+	t.Parallel()
+
+	pausedMessages := func() []ant.Message {
+		waitModel := &fakeModel{responses: []ant.ModelResponse{
+			{Done: false, Messages: []ant.Message{ant.ToolCallMessage{
+				ToolCallID: "call1",
+				Name:       "wait",
+				Arguments:  json.RawMessage(`{}`),
+			}}},
+		}}
+		res, err := ant.NewAgent(waitModel, ant.WithTools(newWaitTool())).Run(t.Context(), "wait for a reply")
+		if err != nil {
+			t.Fatalf("setup run: unexpected error: %v", err)
+		}
+		return res.Messages
+	}
+
+	t.Run("result for unknown call", func(t *testing.T) {
+		t.Parallel()
+
+		agent := ant.NewAgent(&fakeModel{}, ant.WithTools(newWaitTool()))
+		results := []ant.ToolOutputMessage{{ToolCallID: "call2", Content: "reply"}}
+
+		if _, err := agent.Resume(t.Context(), pausedMessages(), results); err == nil {
+			t.Fatal("expected error for a result naming a call that is not pending")
+		}
+	})
+
+	t.Run("missing result for pending call", func(t *testing.T) {
+		t.Parallel()
+
+		agent := ant.NewAgent(&fakeModel{}, ant.WithTools(newWaitTool()))
+
+		if _, err := agent.Resume(t.Context(), pausedMessages(), nil); err == nil {
+			t.Fatal("expected error for a pending call with no result")
+		}
+	})
+}
+
+func TestMessagesPendingMultiple(t *testing.T) {
+	t.Parallel()
+
+	waitModel := &fakeModel{responses: []ant.ModelResponse{
+		{Done: false, Messages: []ant.Message{
+			ant.ToolCallMessage{ToolCallID: "call1", Name: "wait", Arguments: json.RawMessage(`{}`)},
+			ant.ToolCallMessage{ToolCallID: "call2", Name: "wait", Arguments: json.RawMessage(`{}`)},
+		}},
+	}}
+
+	res, err := ant.NewAgent(waitModel, ant.WithTools(newWaitTool())).Run(t.Context(), "wait for two replies")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Pending {
+		t.Fatal("Pending = false, want true")
+	}
+
+	pending := res.Messages.Pending()
+	gotIDs := make([]string, len(pending))
+	for i, call := range pending {
+		gotIDs[i] = call.ToolCallID
+	}
+	if !reflect.DeepEqual(gotIDs, []string{"call1", "call2"}) {
+		t.Errorf("Pending IDs = %v, want [call1 call2]", gotIDs)
 	}
 }
 

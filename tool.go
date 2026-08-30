@@ -3,9 +3,13 @@ package ant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 )
+
+// ErrPending signals that a tool has no result yet.
+var ErrPending = errors.New("ant: pending")
 
 // ToolExecutor defines the interface for executing a tool in the agent.
 type ToolExecutor interface {

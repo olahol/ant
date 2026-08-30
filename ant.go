@@ -17,7 +17,7 @@ type Event interface {
 // TurnCompleteEvent is emitted at the end of every turn.
 type TurnCompleteEvent struct {
 	Turn         int
-	TurnMessages []Message
+	TurnMessages Messages
 }
 
 func (TurnCompleteEvent) event() {}
@@ -52,7 +52,7 @@ func (h Handlers) HandleEvent(event Event) {
 }
 
 type runOptions struct {
-	messages     []Message
+	messages     Messages
 	eventHandler EventHandler
 }
 
@@ -60,7 +60,7 @@ type runOptions struct {
 type RunOption func(*runOptions)
 
 // WithMessages seeds the run with conversation history.
-func WithMessages(messages []Message) RunOption {
+func WithMessages(messages Messages) RunOption {
 	return func(o *runOptions) {
 		o.messages = messages
 	}
@@ -84,7 +84,8 @@ func WithOnTurnComplete(fn func(TurnCompleteEvent)) RunOption {
 type Result struct {
 	Turns    int
 	Output   string
-	Messages []Message
+	Messages Messages
+	Pending  bool
 }
 
 // Agent orchestrates an agentic loop with tool execution.
@@ -171,21 +172,59 @@ var (
 )
 
 // Run executes the agent until it has completed its task.
-func (a *Agent) Run(ctx context.Context, task string, opts ...RunOption) (res Result, err error) {
+func (a *Agent) Run(ctx context.Context, task string, opts ...RunOption) (Result, error) {
 	var ro runOptions
 	for _, opt := range opts {
 		opt(&ro)
 	}
 
-	messages := append([]Message(nil), ro.messages...)
+	messages := append(Messages(nil), ro.messages...)
 
 	shouldAddSystemPrompt := (len(messages) == 0 || !isSystemMessage(messages[0])) && a.systemPrompt != ""
 	if shouldAddSystemPrompt {
-		messages = append([]Message{SystemMessage{Content: a.systemPrompt}}, messages...)
+		messages = append(Messages{SystemMessage{Content: a.systemPrompt}}, messages...)
 	}
 
 	messages = append(messages, UserMessage{Content: task})
 
+	return a.run(ctx, messages, ro.eventHandler)
+}
+
+// Resume continues a run paused by one or more pending tool calls. messages
+// is the Result.Messages from the paused run, and results holds one
+// ToolOutputMessage per call returned by messages.Pending(). Resume fails
+// if a result names a call that is not pending, or a pending call is
+// missing a result.
+func (a *Agent) Resume(ctx context.Context, messages Messages, results []ToolOutputMessage, opts ...RunOption) (Result, error) {
+	var ro runOptions
+	for _, opt := range opts {
+		opt(&ro)
+	}
+
+	pending := make(map[string]bool)
+	for _, call := range messages.Pending() {
+		pending[call.ToolCallID] = true
+	}
+
+	resumed := append(Messages(nil), messages...)
+	for _, result := range results {
+		if !pending[result.ToolCallID] {
+			return Result{}, fmt.Errorf("ant: no pending tool call %q", result.ToolCallID)
+		}
+		delete(pending, result.ToolCallID)
+		resumed = append(resumed, result)
+	}
+
+	if len(pending) > 0 {
+		return Result{}, fmt.Errorf("ant: %d pending tool call(s) missing a result", len(pending))
+	}
+
+	return a.run(ctx, resumed, ro.eventHandler)
+}
+
+// run drives the agentic loop over messages until the model is done, a
+// tool call is left pending, or the turn limit is reached.
+func (a *Agent) run(ctx context.Context, messages Messages, eventHandler EventHandler) (Result, error) {
 	var totalTokens int
 	for turn := 1; turn <= a.maxTurns; turn++ {
 		res, err := a.model.Send(ctx, ModelRequest{
@@ -203,9 +242,11 @@ func (a *Agent) Run(ctx context.Context, task string, opts ...RunOption) (res Re
 
 		messages = append(messages, res.Messages...)
 		turnMsgs := res.Messages
+		pending := false
 
 		if !res.Done {
-			output, err := a.resolveToolCalls(ctx, res.Messages)
+			var output Messages
+			output, pending, err = a.resolveToolCalls(ctx, res.Messages)
 			if err != nil {
 				return Result{}, err
 			}
@@ -214,8 +255,12 @@ func (a *Agent) Run(ctx context.Context, task string, opts ...RunOption) (res Re
 			turnMsgs = append(slices.Clone(turnMsgs), output...)
 		}
 
-		if ro.eventHandler != nil {
-			ro.eventHandler.HandleEvent(TurnCompleteEvent{Turn: turn, TurnMessages: turnMsgs})
+		if eventHandler != nil {
+			eventHandler.HandleEvent(TurnCompleteEvent{Turn: turn, TurnMessages: turnMsgs})
+		}
+
+		if pending {
+			return Result{Messages: messages, Turns: turn, Pending: true}, nil
 		}
 
 		if res.Done {
@@ -228,7 +273,7 @@ func (a *Agent) Run(ctx context.Context, task string, opts ...RunOption) (res Re
 	return Result{}, ErrMaxTurns
 }
 
-func formatResult(messages []Message) (res Result) {
+func formatResult(messages Messages) (res Result) {
 	res.Messages = messages
 
 	for _, message := range slices.Backward(messages) {
@@ -241,7 +286,7 @@ func formatResult(messages []Message) (res Result) {
 	return res
 }
 
-func (a *Agent) resolveToolCalls(ctx context.Context, msgs []Message) (output []Message, err error) {
+func (a *Agent) resolveToolCalls(ctx context.Context, msgs Messages) (output Messages, pending bool, err error) {
 	for _, msg := range msgs {
 		toolCall, ok := msg.(ToolCallMessage)
 		if !ok {
@@ -249,6 +294,10 @@ func (a *Agent) resolveToolCalls(ctx context.Context, msgs []Message) (output []
 		}
 
 		content, err := a.resolveToolCall(ctx, toolCall)
+		if errors.Is(err, ErrPending) {
+			pending = true
+			continue
+		}
 		if err != nil {
 			output = append(output, ToolOutputMessage{
 				ToolCallID: toolCall.ToolCallID,
@@ -263,7 +312,7 @@ func (a *Agent) resolveToolCalls(ctx context.Context, msgs []Message) (output []
 		})
 	}
 
-	return output, nil
+	return output, pending, nil
 }
 
 func (a *Agent) resolveToolCall(ctx context.Context, toolCall ToolCallMessage) (string, error) {

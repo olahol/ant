@@ -148,7 +148,7 @@ func (s *OpenRouterModel) Send(ctx context.Context, req ModelRequest) (ModelResp
 	}, nil
 }
 
-func toResponseInputItems(messages []Message) []json.RawMessage {
+func toResponseInputItems(messages Messages) []json.RawMessage {
 	items := make([]json.RawMessage, 0, len(messages))
 	marshal := func(v any) {
 		b, _ := json.Marshal(v)
@@ -222,7 +222,7 @@ func formatToolOutput(msg ToolOutputMessage) string {
 	return string(data)
 }
 
-func fromResponseOutputItems(output []json.RawMessage) (messages []Message, done bool) {
+func fromResponseOutputItems(output []json.RawMessage) (messages Messages, done bool) {
 	done = true
 	hasNonReasoning := false
 	for _, raw := range output {
