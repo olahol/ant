@@ -1,4 +1,4 @@
-package ant_test
+package ant
 
 import (
 	"context"
@@ -6,8 +6,6 @@ import (
 	"errors"
 	"reflect"
 	"testing"
-
-	"github.com/olahol/ant"
 )
 
 var errModelBoom = errors.New("boom")
@@ -16,31 +14,31 @@ type echoArgs struct {
 	X string `json:"x"`
 }
 
-func newEchoTool() *ant.Tool[echoArgs] {
-	return ant.NewTool("echo", "echoes x", func(_ context.Context, args echoArgs) (string, error) {
+func newEchoTool() *Tool[echoArgs] {
+	return NewTool("echo", "echoes x", func(_ context.Context, args echoArgs) (string, error) {
 		return "echo:" + args.X, nil
 	})
 }
 
-func newWaitTool() *ant.Tool[struct{}] {
-	return ant.NewTool("wait", "waits for a reply", func(_ context.Context, _ struct{}) (string, error) {
-		return "", ant.ErrPending
+func newWaitTool() *Tool[struct{}] {
+	return NewTool("wait", "waits for a reply", func(_ context.Context, _ struct{}) (string, error) {
+		return "", ErrPending
 	})
 }
 
-func findToolOutput(messages []ant.Message, toolCallID string) (ant.ToolOutputMessage, bool) {
+func findToolOutput(messages []Message, toolCallID string) (ToolOutputMessage, bool) {
 	for _, msg := range messages {
-		if out, ok := msg.(ant.ToolOutputMessage); ok && out.ToolCallID == toolCallID {
+		if out, ok := msg.(ToolOutputMessage); ok && out.ToolCallID == toolCallID {
 			return out, true
 		}
 	}
-	return ant.ToolOutputMessage{}, false
+	return ToolOutputMessage{}, false
 }
 
-func countSystemMessages(messages []ant.Message) int {
+func countSystemMessages(messages []Message) int {
 	n := 0
 	for _, msg := range messages {
-		if _, ok := msg.(ant.SystemMessage); ok {
+		if _, ok := msg.(SystemMessage); ok {
 			n++
 		}
 	}
@@ -48,18 +46,18 @@ func countSystemMessages(messages []ant.Message) int {
 }
 
 type fakeModel struct {
-	responses []ant.ModelResponse
+	responses []ModelResponse
 	err       error
 	calls     int
 }
 
-func (m *fakeModel) Send(_ context.Context, _ ant.ModelRequest) (ant.ModelResponse, error) {
+func (m *fakeModel) Send(_ context.Context, _ ModelRequest) (ModelResponse, error) {
 	if m.err != nil {
-		return ant.ModelResponse{}, m.err
+		return ModelResponse{}, m.err
 	}
 
 	if m.calls >= len(m.responses) {
-		return ant.ModelResponse{}, errors.New("fakeModel: no more responses queued")
+		return ModelResponse{}, errors.New("fakeModel: no more responses queued")
 	}
 
 	res := m.responses[m.calls]
@@ -71,24 +69,25 @@ func TestAgentRun(t *testing.T) {
 	testCases := []struct {
 		desc        string
 		model       *fakeModel
-		opts        []ant.AgentOption
-		runOpts     []ant.RunOption
+		opts        []AgentOption
+		runOpts     []RunOption
 		task        string
+		run         func(t *testing.T, agent *Agent) (Result, error)
 		wantOutput  string
 		wantTurns   int
 		wantErr     error
-		check       func(t *testing.T, res ant.Result)
-		checkEvents func(t *testing.T, events []ant.TurnCompleteEvent)
+		check       func(t *testing.T, res Result)
+		checkEvents func(t *testing.T, events []TurnCompleteEvent)
 	}{
 		{
 			desc: "done on first turn",
-			model: &fakeModel{responses: []ant.ModelResponse{
-				{Done: true, Messages: []ant.Message{ant.AssistantMessage{Content: "hi"}}},
+			model: &fakeModel{responses: []ModelResponse{
+				{Done: true, Messages: []Message{AssistantMessage{Content: "hi"}}},
 			}},
 			task:       "hello",
 			wantOutput: "hi",
 			wantTurns:  1,
-			check: func(t *testing.T, res ant.Result) {
+			check: func(t *testing.T, res Result) {
 				if n := countSystemMessages(res.Messages); n != 1 {
 					t.Errorf("SystemMessage count = %d, want 1", n)
 				}
@@ -98,7 +97,7 @@ func TestAgentRun(t *testing.T) {
 			desc:    "model error propagates",
 			model:   &fakeModel{err: errModelBoom},
 			wantErr: errModelBoom,
-			checkEvents: func(t *testing.T, events []ant.TurnCompleteEvent) {
+			checkEvents: func(t *testing.T, events []TurnCompleteEvent) {
 				if len(events) != 0 {
 					t.Errorf("len(events) = %d, want 0", len(events))
 				}
@@ -106,19 +105,19 @@ func TestAgentRun(t *testing.T) {
 		},
 		{
 			desc: "tool call is executed and result fed back",
-			model: &fakeModel{responses: []ant.ModelResponse{
-				{Done: false, Messages: []ant.Message{ant.ToolCallMessage{
+			model: &fakeModel{responses: []ModelResponse{
+				{Done: false, Messages: []Message{ToolCallMessage{
 					ToolCallID: "call1",
 					Name:       "echo",
 					Arguments:  json.RawMessage(`{"x":"hey"}`),
 				}}},
-				{Done: true, Messages: []ant.Message{ant.AssistantMessage{Content: "done"}}},
+				{Done: true, Messages: []Message{AssistantMessage{Content: "done"}}},
 			}},
-			opts:       []ant.AgentOption{ant.WithTools(newEchoTool())},
+			opts:       []AgentOption{WithTools(newEchoTool())},
 			task:       "run the tool",
 			wantOutput: "done",
 			wantTurns:  2,
-			check: func(t *testing.T, res ant.Result) {
+			check: func(t *testing.T, res Result) {
 				out, found := findToolOutput(res.Messages, "call1")
 				if !found {
 					t.Fatal("tool output for call1 not found")
@@ -127,7 +126,7 @@ func TestAgentRun(t *testing.T) {
 					t.Errorf("tool output = %+v, want Content=%q Error=%q", out, "echo:hey", "")
 				}
 			},
-			checkEvents: func(t *testing.T, events []ant.TurnCompleteEvent) {
+			checkEvents: func(t *testing.T, events []TurnCompleteEvent) {
 				if len(events) != 2 {
 					t.Fatalf("len(events) = %d, want 2", len(events))
 				}
@@ -146,17 +145,17 @@ func TestAgentRun(t *testing.T) {
 		},
 		{
 			desc: "unknown tool call yields tool error but agent continues",
-			model: &fakeModel{responses: []ant.ModelResponse{
-				{Done: false, Messages: []ant.Message{ant.ToolCallMessage{
+			model: &fakeModel{responses: []ModelResponse{
+				{Done: false, Messages: []Message{ToolCallMessage{
 					ToolCallID: "call1",
 					Name:       "missing",
 				}}},
-				{Done: true, Messages: []ant.Message{ant.AssistantMessage{Content: "handled"}}},
+				{Done: true, Messages: []Message{AssistantMessage{Content: "handled"}}},
 			}},
 			task:       "run a bad tool",
 			wantOutput: "handled",
 			wantTurns:  2,
-			check: func(t *testing.T, res ant.Result) {
+			check: func(t *testing.T, res Result) {
 				out, found := findToolOutput(res.Messages, "call1")
 				if !found {
 					t.Fatal("tool output for call1 not found")
@@ -168,19 +167,19 @@ func TestAgentRun(t *testing.T) {
 		},
 		{
 			desc: "missing required tool argument yields tool error",
-			model: &fakeModel{responses: []ant.ModelResponse{
-				{Done: false, Messages: []ant.Message{ant.ToolCallMessage{
+			model: &fakeModel{responses: []ModelResponse{
+				{Done: false, Messages: []Message{ToolCallMessage{
 					ToolCallID: "call1",
 					Name:       "echo",
 					Arguments:  json.RawMessage(`{}`),
 				}}},
-				{Done: true, Messages: []ant.Message{ant.AssistantMessage{Content: "handled"}}},
+				{Done: true, Messages: []Message{AssistantMessage{Content: "handled"}}},
 			}},
-			opts:       []ant.AgentOption{ant.WithTools(newEchoTool())},
+			opts:       []AgentOption{WithTools(newEchoTool())},
 			task:       "run the tool without args",
 			wantOutput: "handled",
 			wantTurns:  2,
-			check: func(t *testing.T, res ant.Result) {
+			check: func(t *testing.T, res Result) {
 				out, found := findToolOutput(res.Messages, "call1")
 				if !found {
 					t.Fatal("tool output for call1 not found")
@@ -192,19 +191,19 @@ func TestAgentRun(t *testing.T) {
 		},
 		{
 			desc: "empty tool arguments still report missing required argument",
-			model: &fakeModel{responses: []ant.ModelResponse{
-				{Done: false, Messages: []ant.Message{ant.ToolCallMessage{
+			model: &fakeModel{responses: []ModelResponse{
+				{Done: false, Messages: []Message{ToolCallMessage{
 					ToolCallID: "call1",
 					Name:       "echo",
 					Arguments:  json.RawMessage(""),
 				}}},
-				{Done: true, Messages: []ant.Message{ant.AssistantMessage{Content: "handled"}}},
+				{Done: true, Messages: []Message{AssistantMessage{Content: "handled"}}},
 			}},
-			opts:       []ant.AgentOption{ant.WithTools(newEchoTool())},
+			opts:       []AgentOption{WithTools(newEchoTool())},
 			task:       "run the tool with empty arguments",
 			wantOutput: "handled",
 			wantTurns:  2,
-			check: func(t *testing.T, res ant.Result) {
+			check: func(t *testing.T, res Result) {
 				out, found := findToolOutput(res.Messages, "call1")
 				if !found {
 					t.Fatal("tool output for call1 not found")
@@ -216,19 +215,19 @@ func TestAgentRun(t *testing.T) {
 		},
 		{
 			desc: "provider argument error skips execution",
-			model: &fakeModel{responses: []ant.ModelResponse{
-				{Done: false, Messages: []ant.Message{ant.ToolCallMessage{
+			model: &fakeModel{responses: []ModelResponse{
+				{Done: false, Messages: []Message{ToolCallMessage{
 					ToolCallID:    "call1",
 					Name:          "echo",
 					ArgumentError: "bad json from provider",
 				}}},
-				{Done: true, Messages: []ant.Message{ant.AssistantMessage{Content: "handled"}}},
+				{Done: true, Messages: []Message{AssistantMessage{Content: "handled"}}},
 			}},
-			opts:       []ant.AgentOption{ant.WithTools(newEchoTool())},
+			opts:       []AgentOption{WithTools(newEchoTool())},
 			task:       "run the tool with a broken call",
 			wantOutput: "handled",
 			wantTurns:  2,
-			check: func(t *testing.T, res ant.Result) {
+			check: func(t *testing.T, res Result) {
 				out, found := findToolOutput(res.Messages, "call1")
 				if !found {
 					t.Fatal("tool output for call1 not found")
@@ -239,15 +238,35 @@ func TestAgentRun(t *testing.T) {
 			},
 		},
 		{
-			desc: "exceeding max turns returns ErrMaxTurns",
-			model: &fakeModel{responses: []ant.ModelResponse{
-				{Done: false, Messages: []ant.Message{ant.AssistantMessage{Content: "thinking"}}},
-				{Done: false, Messages: []ant.Message{ant.AssistantMessage{Content: "thinking"}}},
+			desc: "invalid tool arguments yield tool error",
+			model: &fakeModel{responses: []ModelResponse{
+				{Done: false, Messages: []Message{ToolCallMessage{
+					ToolCallID: "call1",
+					Name:       "echo",
+					Arguments:  json.RawMessage(`{`),
+				}}},
+				{Done: true, Messages: []Message{AssistantMessage{Content: "handled"}}},
 			}},
-			opts:    []ant.AgentOption{ant.WithMaxTurns(2)},
+			opts:       []AgentOption{WithTools(newEchoTool())},
+			wantOutput: "handled",
+			wantTurns:  2,
+			check: func(t *testing.T, res Result) {
+				out, found := findToolOutput(res.Messages, "call1")
+				if !found || out.Error == "" {
+					t.Errorf("tool output = %+v, want an error", out)
+				}
+			},
+		},
+		{
+			desc: "exceeding max turns returns ErrMaxTurns",
+			model: &fakeModel{responses: []ModelResponse{
+				{Done: false, Messages: []Message{AssistantMessage{Content: "thinking"}}},
+				{Done: false, Messages: []Message{AssistantMessage{Content: "thinking"}}},
+			}},
+			opts:    []AgentOption{WithMaxTurns(2)},
 			task:    "never finish",
-			wantErr: ant.ErrMaxTurns,
-			checkEvents: func(t *testing.T, events []ant.TurnCompleteEvent) {
+			wantErr: ErrMaxTurns,
+			checkEvents: func(t *testing.T, events []TurnCompleteEvent) {
 				if len(events) != 2 {
 					t.Fatalf("len(events) = %d, want 2", len(events))
 				}
@@ -255,13 +274,13 @@ func TestAgentRun(t *testing.T) {
 		},
 		{
 			desc: "exceeding max tokens returns ErrMaxTokens",
-			model: &fakeModel{responses: []ant.ModelResponse{
-				{Done: true, Messages: []ant.Message{ant.AssistantMessage{Content: "hi"}}, TotalTokens: 100},
+			model: &fakeModel{responses: []ModelResponse{
+				{Done: true, Messages: []Message{AssistantMessage{Content: "hi"}}, TotalTokens: 100},
 			}},
-			opts:    []ant.AgentOption{ant.WithMaxTokens(50)},
+			opts:    []AgentOption{WithMaxTokens(50)},
 			task:    "spend a lot of tokens",
-			wantErr: ant.ErrMaxTokens,
-			checkEvents: func(t *testing.T, events []ant.TurnCompleteEvent) {
+			wantErr: ErrMaxTokens,
+			checkEvents: func(t *testing.T, events []TurnCompleteEvent) {
 				if len(events) != 0 {
 					t.Errorf("len(events) = %d, want 0", len(events))
 				}
@@ -269,17 +288,17 @@ func TestAgentRun(t *testing.T) {
 		},
 		{
 			desc: "pending tool call pauses the run",
-			model: &fakeModel{responses: []ant.ModelResponse{
-				{Done: false, Messages: []ant.Message{ant.ToolCallMessage{
+			model: &fakeModel{responses: []ModelResponse{
+				{Done: false, Messages: []Message{ToolCallMessage{
 					ToolCallID: "call1",
 					Name:       "wait",
 					Arguments:  json.RawMessage(`{}`),
 				}}},
 			}},
-			opts:      []ant.AgentOption{ant.WithTools(newWaitTool())},
+			opts:      []AgentOption{WithTools(newWaitTool())},
 			task:      "wait for a reply",
 			wantTurns: 1,
-			check: func(t *testing.T, res ant.Result) {
+			check: func(t *testing.T, res Result) {
 				if !res.Pending {
 					t.Error("Pending = false, want true")
 				}
@@ -287,7 +306,7 @@ func TestAgentRun(t *testing.T) {
 					t.Error("tool output for call1 found, want none while pending")
 				}
 			},
-			checkEvents: func(t *testing.T, events []ant.TurnCompleteEvent) {
+			checkEvents: func(t *testing.T, events []TurnCompleteEvent) {
 				if len(events) != 1 {
 					t.Fatalf("len(events) = %d, want 1", len(events))
 				}
@@ -298,23 +317,70 @@ func TestAgentRun(t *testing.T) {
 		},
 		{
 			desc: "seeded system message is not duplicated",
-			model: &fakeModel{responses: []ant.ModelResponse{
-				{Done: true, Messages: []ant.Message{ant.AssistantMessage{Content: "hi"}}},
+			model: &fakeModel{responses: []ModelResponse{
+				{Done: true, Messages: []Message{AssistantMessage{Content: "hi"}}},
 			}},
-			runOpts: []ant.RunOption{ant.WithMessages([]ant.Message{
-				ant.SystemMessage{Content: "custom prompt"},
-				ant.UserMessage{Content: "prior turn"},
+			opts: []AgentOption{WithSystemPrompt("fallback prompt")},
+			runOpts: []RunOption{WithMessages([]Message{
+				SystemMessage{Content: "custom prompt"},
+				UserMessage{Content: "prior turn"},
 			})},
 			task:       "hello",
 			wantOutput: "hi",
 			wantTurns:  1,
-			check: func(t *testing.T, res ant.Result) {
+			check: func(t *testing.T, res Result) {
 				if n := countSystemMessages(res.Messages); n != 1 {
 					t.Errorf("SystemMessage count = %d, want 1", n)
 				}
-				sys, ok := res.Messages[0].(ant.SystemMessage)
+				sys, ok := res.Messages[0].(SystemMessage)
 				if !ok || sys.Content != "custom prompt" {
 					t.Errorf("first message = %+v, want SystemMessage{Content: %q}", res.Messages[0], "custom prompt")
+				}
+			},
+		},
+		{
+			desc: "function event handler receives turn",
+			model: &fakeModel{responses: []ModelResponse{
+				{Done: true, Messages: []Message{AssistantMessage{Content: "done"}}},
+			}},
+			run: func(t *testing.T, agent *Agent) (Result, error) {
+				var event Event
+				res, err := agent.Run(t.Context(), "hello", WithEventHandler(EventHandlerFunc(func(got Event) {
+					event = got
+				})))
+				if event == nil {
+					t.Error("event = nil, want TurnCompleteEvent")
+				}
+
+				return res, err
+			},
+			wantOutput: "done",
+			wantTurns:  1,
+		},
+		{
+			desc: "caller messages are not mutated",
+			model: &fakeModel{responses: []ModelResponse{
+				{Done: true, Messages: []Message{AssistantMessage{Content: "r1"}}},
+				{Done: true, Messages: []Message{AssistantMessage{Content: "r2"}}},
+			}},
+			run: func(t *testing.T, agent *Agent) (Result, error) {
+				history := make([]Message, 1, 4)
+				history[0] = SystemMessage{Content: "sys"}
+
+				res, err := agent.Run(t.Context(), "first", WithMessages(history))
+				if err != nil {
+					return res, err
+				}
+
+				_, err = agent.Run(t.Context(), "second", WithMessages(history))
+				return res, err
+			},
+			wantOutput: "r1",
+			wantTurns:  1,
+			check: func(t *testing.T, res Result) {
+				user, ok := res.Messages[1].(UserMessage)
+				if !ok || user.Content != "first" {
+					t.Errorf("Messages[1] = %+v, want UserMessage{Content: %q}", res.Messages[1], "first")
 				}
 			},
 		},
@@ -324,11 +390,18 @@ func TestAgentRun(t *testing.T) {
 		t.Run(tC.desc, func(t *testing.T) {
 			t.Parallel()
 
-			var events []ant.TurnCompleteEvent
-			onTurnComplete := ant.WithOnTurnComplete(func(e ant.TurnCompleteEvent) { events = append(events, e) })
-			runOpts := append(append([]ant.RunOption(nil), tC.runOpts...), onTurnComplete)
+			var events []TurnCompleteEvent
+			onTurnComplete := WithOnTurnComplete(func(e TurnCompleteEvent) { events = append(events, e) })
+			runOpts := append(append([]RunOption(nil), tC.runOpts...), onTurnComplete)
 
-			res, err := ant.NewAgent(tC.model, tC.opts...).Run(t.Context(), tC.task, runOpts...)
+			agent := NewAgent(tC.model, tC.opts...)
+			var res Result
+			var err error
+			if tC.run != nil {
+				res, err = tC.run(t, agent)
+			} else {
+				res, err = agent.Run(t.Context(), tC.task, runOpts...)
+			}
 
 			if tC.wantErr != nil {
 				if !errors.Is(err, tC.wantErr) {
@@ -359,179 +432,202 @@ func TestAgentRun(t *testing.T) {
 	}
 }
 
-func TestAgentRunPendingThenResume(t *testing.T) {
-	t.Parallel()
+func TestAgentResume(t *testing.T) {
+	pause := func(t *testing.T, agent *Agent) Messages {
+		t.Helper()
 
-	waitModel := &fakeModel{responses: []ant.ModelResponse{
-		{Done: false, Messages: []ant.Message{ant.ToolCallMessage{
-			ToolCallID: "call1",
-			Name:       "wait",
-			Arguments:  json.RawMessage(`{}`),
-		}}},
-	}}
-
-	res1, err := ant.NewAgent(waitModel, ant.WithTools(newWaitTool())).Run(t.Context(), "wait for a reply")
-	if err != nil {
-		t.Fatalf("first run: unexpected error: %v", err)
-	}
-	if !res1.Pending {
-		t.Fatal("first run: Pending = false, want true")
-	}
-
-	// The caller looks up the pending call and supplies its reply, mimicking
-	// a webhook delivering the reply after an arbitrary delay.
-	pending := res1.Messages.Pending()
-	if len(pending) != 1 || pending[0].ToolCallID != "call1" {
-		t.Fatalf("Pending = %+v, want one call with ToolCallID=%q", pending, "call1")
-	}
-
-	replyModel := &fakeModel{responses: []ant.ModelResponse{
-		{Done: true, Messages: []ant.Message{ant.AssistantMessage{Content: "got it"}}},
-	}}
-
-	results := []ant.ToolOutputMessage{{ToolCallID: pending[0].ToolCallID, Content: "the reply"}}
-	res2, err := ant.NewAgent(replyModel, ant.WithTools(newWaitTool())).Resume(t.Context(), res1.Messages, results)
-	if err != nil {
-		t.Fatalf("resumed run: unexpected error: %v", err)
-	}
-	if res2.Pending {
-		t.Error("resumed run: Pending = true, want false")
-	}
-	if res2.Output != "got it" {
-		t.Errorf("resumed run: Output = %q, want %q", res2.Output, "got it")
-	}
-}
-
-func TestAgentResumePreservesAccounting(t *testing.T) {
-	t.Parallel()
-
-	t.Run("turns", func(t *testing.T) {
-		t.Parallel()
-
-		waitModel := &fakeModel{responses: []ant.ModelResponse{{
-			Messages: []ant.Message{ant.ToolCallMessage{ToolCallID: "call1", Name: "wait"}},
-		}}}
-		agent := ant.NewAgent(waitModel, ant.WithTools(newWaitTool()), ant.WithMaxTurns(1))
-		paused, err := agent.Run(t.Context(), "wait")
+		res, err := agent.Run(t.Context(), "wait for a reply")
 		if err != nil {
 			t.Fatalf("Run: unexpected error: %v", err)
 		}
+		if !res.Pending {
+			t.Fatal("Pending = false, want true")
+		}
 
-		data, err := json.Marshal(paused.Messages)
+		data, err := json.Marshal(res.Messages)
 		if err != nil {
 			t.Fatalf("Marshal: unexpected error: %v", err)
 		}
-		var messages ant.Messages
+
+		var messages Messages
 		if err := json.Unmarshal(data, &messages); err != nil {
 			t.Fatalf("Unmarshal: unexpected error: %v", err)
 		}
 
-		results := []ant.ToolOutputMessage{{ToolCallID: "call1", Content: "ready"}}
-		_, err = agent.Resume(t.Context(), messages, results)
-		if !errors.Is(err, ant.ErrMaxTurns) {
-			t.Fatalf("Resume error = %v, want %v", err, ant.ErrMaxTurns)
-		}
-		if waitModel.calls != 1 {
-			t.Errorf("model calls = %d, want 1", waitModel.calls)
-		}
-	})
-
-	t.Run("tokens and event turn", func(t *testing.T) {
-		t.Parallel()
-
-		waitModel := &fakeModel{responses: []ant.ModelResponse{{
-			Messages:    []ant.Message{ant.ToolCallMessage{ToolCallID: "call1", Name: "wait"}},
-			TotalTokens: 40,
-		}}}
-		paused, err := ant.NewAgent(waitModel, ant.WithTools(newWaitTool()), ant.WithMaxTokens(50)).Run(t.Context(), "wait")
-		if err != nil {
-			t.Fatalf("Run: unexpected error: %v", err)
-		}
-
-		replyModel := &fakeModel{responses: []ant.ModelResponse{{
-			Done:        true,
-			Messages:    []ant.Message{ant.AssistantMessage{Content: "done"}},
-			TotalTokens: 10,
-		}}}
-		var events []ant.TurnCompleteEvent
-		results := []ant.ToolOutputMessage{{ToolCallID: "call1", Content: "ready"}}
-		res, err := ant.NewAgent(replyModel, ant.WithMaxTokens(50)).Resume(
-			t.Context(), paused.Messages, results,
-			ant.WithOnTurnComplete(func(event ant.TurnCompleteEvent) { events = append(events, event) }),
-		)
-		if err != nil {
-			t.Fatalf("Resume: unexpected error: %v", err)
-		}
-		if res.Turns != 2 {
-			t.Errorf("Turns = %d, want 2", res.Turns)
-		}
-		if len(events) != 1 || events[0].Turn != 2 {
-			t.Errorf("events = %+v, want one event for turn 2", events)
-		}
-
-		overModel := &fakeModel{responses: []ant.ModelResponse{{
-			Done:        true,
-			Messages:    []ant.Message{ant.AssistantMessage{Content: "done"}},
-			TotalTokens: 11,
-		}}}
-		_, err = ant.NewAgent(overModel, ant.WithMaxTokens(50)).Resume(t.Context(), paused.Messages, results)
-		if !errors.Is(err, ant.ErrMaxTokens) {
-			t.Fatalf("Resume error = %v, want %v", err, ant.ErrMaxTokens)
-		}
-	})
-}
-
-func TestAgentResumeValidatesResults(t *testing.T) {
-	t.Parallel()
-
-	pausedMessages := func() []ant.Message {
-		waitModel := &fakeModel{responses: []ant.ModelResponse{
-			{Done: false, Messages: []ant.Message{ant.ToolCallMessage{
-				ToolCallID: "call1",
-				Name:       "wait",
-				Arguments:  json.RawMessage(`{}`),
-			}}},
-		}}
-		res, err := ant.NewAgent(waitModel, ant.WithTools(newWaitTool())).Run(t.Context(), "wait for a reply")
-		if err != nil {
-			t.Fatalf("setup run: unexpected error: %v", err)
-		}
-		return res.Messages
+		return messages
 	}
 
-	t.Run("result for unknown call", func(t *testing.T) {
-		t.Parallel()
+	testCases := []struct {
+		desc        string
+		resume      func(t *testing.T, opts ...RunOption) (Result, error)
+		wantOutput  string
+		wantTurns   int
+		wantErr     error
+		wantError   bool
+		check       func(t *testing.T, res Result)
+		checkEvents func(t *testing.T, events []TurnCompleteEvent)
+	}{
+		{
+			desc: "pending run resumes with supplied result",
+			resume: func(t *testing.T, opts ...RunOption) (Result, error) {
+				waitModel := &fakeModel{responses: []ModelResponse{{
+					Messages: []Message{ToolCallMessage{ToolCallID: "call1", Name: "wait"}},
+				}}}
+				messages := pause(t, NewAgent(waitModel, WithTools(newWaitTool())))
+				pending := messages.Pending()
+				if len(pending) != 1 || pending[0].ToolCallID != "call1" {
+					t.Fatalf("Pending = %+v, want one call with ToolCallID=%q", pending, "call1")
+				}
 
-		agent := ant.NewAgent(&fakeModel{}, ant.WithTools(newWaitTool()))
-		results := []ant.ToolOutputMessage{{ToolCallID: "call2", Content: "reply"}}
+				replyModel := &fakeModel{responses: []ModelResponse{{
+					Done: true, Messages: []Message{AssistantMessage{Content: "got it"}},
+				}}}
+				results := []ToolOutputMessage{{ToolCallID: pending[0].ToolCallID, Content: "the reply"}}
+				return NewAgent(replyModel, WithTools(newWaitTool())).Resume(t.Context(), messages, results, opts...)
+			},
+			wantOutput: "got it",
+			wantTurns:  2,
+			check: func(t *testing.T, res Result) {
+				if res.Pending {
+					t.Error("Pending = true, want false")
+				}
+			},
+		},
+		{
+			desc: "turn limit includes paused run",
+			resume: func(t *testing.T, opts ...RunOption) (Result, error) {
+				waitModel := &fakeModel{responses: []ModelResponse{{
+					Messages: []Message{ToolCallMessage{ToolCallID: "call1", Name: "wait"}},
+				}}}
+				agent := NewAgent(waitModel, WithTools(newWaitTool()), WithMaxTurns(1))
+				messages := pause(t, agent)
+				results := []ToolOutputMessage{{ToolCallID: "call1", Content: "ready"}}
+				res, err := agent.Resume(t.Context(), messages, results, opts...)
+				if waitModel.calls != 1 {
+					t.Errorf("model calls = %d, want 1", waitModel.calls)
+				}
 
-		if _, err := agent.Resume(t.Context(), pausedMessages(), results); err == nil {
-			t.Fatal("expected error for a result naming a call that is not pending")
-		}
-	})
+				return res, err
+			},
+			wantErr: ErrMaxTurns,
+		},
+		{
+			desc: "token count and event turn include paused run",
+			resume: func(t *testing.T, opts ...RunOption) (Result, error) {
+				waitModel := &fakeModel{responses: []ModelResponse{{
+					Messages:    []Message{ToolCallMessage{ToolCallID: "call1", Name: "wait"}},
+					TotalTokens: 40,
+				}}}
+				messages := pause(t, NewAgent(waitModel, WithTools(newWaitTool()), WithMaxTokens(50)))
+				replyModel := &fakeModel{responses: []ModelResponse{{
+					Done:        true,
+					Messages:    []Message{AssistantMessage{Content: "done"}},
+					TotalTokens: 10,
+				}}}
+				results := []ToolOutputMessage{{ToolCallID: "call1", Content: "ready"}}
+				return NewAgent(replyModel, WithMaxTokens(50)).Resume(t.Context(), messages, results, opts...)
+			},
+			wantOutput: "done",
+			wantTurns:  2,
+			checkEvents: func(t *testing.T, events []TurnCompleteEvent) {
+				if len(events) != 1 || events[0].Turn != 2 {
+					t.Errorf("events = %+v, want one event for turn 2", events)
+				}
+			},
+		},
+		{
+			desc: "token limit includes paused run",
+			resume: func(t *testing.T, opts ...RunOption) (Result, error) {
+				waitModel := &fakeModel{responses: []ModelResponse{{
+					Messages:    []Message{ToolCallMessage{ToolCallID: "call1", Name: "wait"}},
+					TotalTokens: 40,
+				}}}
+				messages := pause(t, NewAgent(waitModel, WithTools(newWaitTool()), WithMaxTokens(50)))
+				replyModel := &fakeModel{responses: []ModelResponse{{
+					Done:        true,
+					Messages:    []Message{AssistantMessage{Content: "done"}},
+					TotalTokens: 11,
+				}}}
+				results := []ToolOutputMessage{{ToolCallID: "call1", Content: "ready"}}
+				return NewAgent(replyModel, WithMaxTokens(50)).Resume(t.Context(), messages, results, opts...)
+			},
+			wantErr: ErrMaxTokens,
+		},
+		{
+			desc: "result for unknown call fails",
+			resume: func(t *testing.T, opts ...RunOption) (Result, error) {
+				waitModel := &fakeModel{responses: []ModelResponse{{
+					Messages: []Message{ToolCallMessage{ToolCallID: "call1", Name: "wait"}},
+				}}}
+				messages := pause(t, NewAgent(waitModel, WithTools(newWaitTool())))
+				results := []ToolOutputMessage{{ToolCallID: "call2", Content: "reply"}}
+				return NewAgent(&fakeModel{}).Resume(t.Context(), messages, results, opts...)
+			},
+			wantError: true,
+		},
+		{
+			desc: "missing result fails",
+			resume: func(t *testing.T, opts ...RunOption) (Result, error) {
+				waitModel := &fakeModel{responses: []ModelResponse{{
+					Messages: []Message{ToolCallMessage{ToolCallID: "call1", Name: "wait"}},
+				}}}
+				messages := pause(t, NewAgent(waitModel, WithTools(newWaitTool())))
+				return NewAgent(&fakeModel{}).Resume(t.Context(), messages, nil, opts...)
+			},
+			wantError: true,
+		},
+	}
 
-	t.Run("missing result for pending call", func(t *testing.T) {
-		t.Parallel()
+	for _, tC := range testCases {
+		t.Run(tC.desc, func(t *testing.T) {
+			t.Parallel()
 
-		agent := ant.NewAgent(&fakeModel{}, ant.WithTools(newWaitTool()))
+			var events []TurnCompleteEvent
+			onTurnComplete := WithOnTurnComplete(func(event TurnCompleteEvent) { events = append(events, event) })
+			res, err := tC.resume(t, onTurnComplete)
 
-		if _, err := agent.Resume(t.Context(), pausedMessages(), nil); err == nil {
-			t.Fatal("expected error for a pending call with no result")
-		}
-	})
+			if tC.wantErr != nil {
+				if !errors.Is(err, tC.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tC.wantErr)
+				}
+			} else if tC.wantError {
+				if err == nil {
+					t.Fatal("expected error")
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if res.Output != tC.wantOutput {
+					t.Errorf("Output = %q, want %q", res.Output, tC.wantOutput)
+				}
+				if res.Turns != tC.wantTurns {
+					t.Errorf("Turns = %d, want %d", res.Turns, tC.wantTurns)
+				}
+				if tC.check != nil {
+					tC.check(t, res)
+				}
+			}
+
+			if tC.checkEvents != nil {
+				tC.checkEvents(t, events)
+			}
+		})
+	}
 }
 
 func TestMessagesPendingMultiple(t *testing.T) {
 	t.Parallel()
 
-	waitModel := &fakeModel{responses: []ant.ModelResponse{
-		{Done: false, Messages: []ant.Message{
-			ant.ToolCallMessage{ToolCallID: "call1", Name: "wait", Arguments: json.RawMessage(`{}`)},
-			ant.ToolCallMessage{ToolCallID: "call2", Name: "wait", Arguments: json.RawMessage(`{}`)},
+	waitModel := &fakeModel{responses: []ModelResponse{
+		{Done: false, Messages: []Message{
+			ToolCallMessage{ToolCallID: "call1", Name: "wait", Arguments: json.RawMessage(`{}`)},
+			ToolCallMessage{ToolCallID: "call2", Name: "wait", Arguments: json.RawMessage(`{}`)},
+			ToolOutputMessage{ToolCallID: "call1", Content: "ready"},
 		}},
 	}}
 
-	res, err := ant.NewAgent(waitModel, ant.WithTools(newWaitTool())).Run(t.Context(), "wait for two replies")
+	res, err := NewAgent(waitModel, WithTools(newWaitTool())).Run(t.Context(), "wait for two replies")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -544,35 +640,7 @@ func TestMessagesPendingMultiple(t *testing.T) {
 	for i, call := range pending {
 		gotIDs[i] = call.ToolCallID
 	}
-	if !reflect.DeepEqual(gotIDs, []string{"call1", "call2"}) {
-		t.Errorf("Pending IDs = %v, want [call1 call2]", gotIDs)
-	}
-}
-
-func TestAgentRunDoesNotMutateCallerMessages(t *testing.T) {
-	t.Parallel()
-
-	// Spare capacity so a naive append would reuse this backing array.
-	history := make([]ant.Message, 1, 4)
-	history[0] = ant.SystemMessage{Content: "sys"}
-
-	model := &fakeModel{responses: []ant.ModelResponse{
-		{Done: true, Messages: []ant.Message{ant.AssistantMessage{Content: "r1"}}},
-		{Done: true, Messages: []ant.Message{ant.AssistantMessage{Content: "r2"}}},
-	}}
-	agent := ant.NewAgent(model)
-
-	res1, err := agent.Run(t.Context(), "first", ant.WithMessages(history))
-	if err != nil {
-		t.Fatalf("first run: unexpected error: %v", err)
-	}
-
-	if _, err := agent.Run(t.Context(), "second", ant.WithMessages(history)); err != nil {
-		t.Fatalf("second run: unexpected error: %v", err)
-	}
-
-	user, ok := res1.Messages[1].(ant.UserMessage)
-	if !ok || user.Content != "first" {
-		t.Errorf("res1.Messages[1] = %+v, want UserMessage{Content: %q}; second run overwrote first run's history", res1.Messages[1], "first")
+	if !reflect.DeepEqual(gotIDs, []string{"call2"}) {
+		t.Errorf("Pending IDs = %v, want [call2]", gotIDs)
 	}
 }

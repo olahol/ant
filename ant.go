@@ -246,10 +246,7 @@ func (a *Agent) run(ctx context.Context, messages Messages, eventHandler EventHa
 
 		if !res.Done {
 			var output Messages
-			output, pending, err = a.resolveToolCalls(ctx, res.Messages)
-			if err != nil {
-				return Result{}, err
-			}
+			output, pending = a.resolveToolCalls(ctx, res.Messages)
 
 			messages = append(messages, output...)
 			turnMsgs = append(slices.Clone(turnMsgs), output...)
@@ -303,7 +300,7 @@ func formatResult(messages Messages) (res Result) {
 	return res
 }
 
-func (a *Agent) resolveToolCalls(ctx context.Context, msgs Messages) (output Messages, pending bool, err error) {
+func (a *Agent) resolveToolCalls(ctx context.Context, msgs Messages) (output Messages, pending bool) {
 	for _, msg := range msgs {
 		toolCall, ok := msg.(ToolCallMessage)
 		if !ok {
@@ -329,7 +326,7 @@ func (a *Agent) resolveToolCalls(ctx context.Context, msgs Messages) (output Mes
 		})
 	}
 
-	return output, pending, nil
+	return output, pending
 }
 
 func (a *Agent) resolveToolCall(ctx context.Context, toolCall ToolCallMessage) (string, error) {

@@ -1,18 +1,16 @@
-package ant_test
+package ant
 
 import (
 	"context"
 	"fmt"
 	"net/http"
-
-	"github.com/olahol/ant"
 )
 
 func Example() {
-	agent := ant.NewAgent(
-		ant.NewOpenRouterModel(http.DefaultTransport, "OPEN_ROUTER_KEY", "openai/gpt-4-turbo"),
-		ant.WithSystemPrompt("You are a helpful assistant who can answer questions about the weather."),
-		ant.WithTools(ant.NewTool(
+	agent := NewAgent(
+		NewOpenRouterModel(http.DefaultTransport, "OPEN_ROUTER_KEY", "openai/gpt-4-turbo"),
+		WithSystemPrompt("You are a helpful assistant who can answer questions about the weather."),
+		WithTools(NewTool(
 			"get_weather",
 			"Get the current weather for a given city.",
 			func(_ context.Context, args struct{ City string }) (string, error) {

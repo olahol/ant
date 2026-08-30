@@ -208,17 +208,7 @@ func formatToolOutput(msg ToolOutputMessage) string {
 		output.Error = msg.Error
 	}
 
-	data, err := json.Marshal(output)
-	if err != nil {
-		fallback := struct {
-			Status string `json:"status"`
-			Error  string `json:"error"`
-		}{Status: "error", Error: "failed to marshal tool output"}
-		if b, _ := json.Marshal(fallback); b != nil {
-			return string(b)
-		}
-		return `{"status":"error","error":"failed to marshal tool output"}`
-	}
+	data, _ := json.Marshal(output)
 	return string(data)
 }
 
