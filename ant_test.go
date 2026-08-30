@@ -402,6 +402,85 @@ func TestAgentRunPendingThenResume(t *testing.T) {
 	}
 }
 
+func TestAgentResumePreservesAccounting(t *testing.T) {
+	t.Parallel()
+
+	t.Run("turns", func(t *testing.T) {
+		t.Parallel()
+
+		waitModel := &fakeModel{responses: []ant.ModelResponse{{
+			Messages: []ant.Message{ant.ToolCallMessage{ToolCallID: "call1", Name: "wait"}},
+		}}}
+		agent := ant.NewAgent(waitModel, ant.WithTools(newWaitTool()), ant.WithMaxTurns(1))
+		paused, err := agent.Run(t.Context(), "wait")
+		if err != nil {
+			t.Fatalf("Run: unexpected error: %v", err)
+		}
+
+		data, err := json.Marshal(paused.Messages)
+		if err != nil {
+			t.Fatalf("Marshal: unexpected error: %v", err)
+		}
+		var messages ant.Messages
+		if err := json.Unmarshal(data, &messages); err != nil {
+			t.Fatalf("Unmarshal: unexpected error: %v", err)
+		}
+
+		results := []ant.ToolOutputMessage{{ToolCallID: "call1", Content: "ready"}}
+		_, err = agent.Resume(t.Context(), messages, results)
+		if !errors.Is(err, ant.ErrMaxTurns) {
+			t.Fatalf("Resume error = %v, want %v", err, ant.ErrMaxTurns)
+		}
+		if waitModel.calls != 1 {
+			t.Errorf("model calls = %d, want 1", waitModel.calls)
+		}
+	})
+
+	t.Run("tokens and event turn", func(t *testing.T) {
+		t.Parallel()
+
+		waitModel := &fakeModel{responses: []ant.ModelResponse{{
+			Messages:    []ant.Message{ant.ToolCallMessage{ToolCallID: "call1", Name: "wait"}},
+			TotalTokens: 40,
+		}}}
+		paused, err := ant.NewAgent(waitModel, ant.WithTools(newWaitTool()), ant.WithMaxTokens(50)).Run(t.Context(), "wait")
+		if err != nil {
+			t.Fatalf("Run: unexpected error: %v", err)
+		}
+
+		replyModel := &fakeModel{responses: []ant.ModelResponse{{
+			Done:        true,
+			Messages:    []ant.Message{ant.AssistantMessage{Content: "done"}},
+			TotalTokens: 10,
+		}}}
+		var events []ant.TurnCompleteEvent
+		results := []ant.ToolOutputMessage{{ToolCallID: "call1", Content: "ready"}}
+		res, err := ant.NewAgent(replyModel, ant.WithMaxTokens(50)).Resume(
+			t.Context(), paused.Messages, results,
+			ant.WithOnTurnComplete(func(event ant.TurnCompleteEvent) { events = append(events, event) }),
+		)
+		if err != nil {
+			t.Fatalf("Resume: unexpected error: %v", err)
+		}
+		if res.Turns != 2 {
+			t.Errorf("Turns = %d, want 2", res.Turns)
+		}
+		if len(events) != 1 || events[0].Turn != 2 {
+			t.Errorf("events = %+v, want one event for turn 2", events)
+		}
+
+		overModel := &fakeModel{responses: []ant.ModelResponse{{
+			Done:        true,
+			Messages:    []ant.Message{ant.AssistantMessage{Content: "done"}},
+			TotalTokens: 11,
+		}}}
+		_, err = ant.NewAgent(overModel, ant.WithMaxTokens(50)).Resume(t.Context(), paused.Messages, results)
+		if !errors.Is(err, ant.ErrMaxTokens) {
+			t.Fatalf("Resume error = %v, want %v", err, ant.ErrMaxTokens)
+		}
+	})
+}
+
 func TestAgentResumeValidatesResults(t *testing.T) {
 	t.Parallel()
 

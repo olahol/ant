@@ -59,6 +59,13 @@ type ReasoningMessage struct {
 
 func (ReasoningMessage) message() {}
 
+type runCheckpointMessage struct {
+	Turns       int
+	TotalTokens int
+}
+
+func (runCheckpointMessage) message() {}
+
 // Messages is a list of Message values. It marshals cleanly to JSON,
 // tagging each message with its kind so it can be decoded back to the
 // correct concrete type.
@@ -68,12 +75,13 @@ type Messages []Message
 type messageKind string
 
 const (
-	kindUser       messageKind = "user"
-	kindAssistant  messageKind = "assistant"
-	kindSystem     messageKind = "system"
-	kindToolCall   messageKind = "tool_call"
-	kindToolOutput messageKind = "tool_output"
-	kindReasoning  messageKind = "reasoning"
+	kindUser          messageKind = "user"
+	kindAssistant     messageKind = "assistant"
+	kindSystem        messageKind = "system"
+	kindToolCall      messageKind = "tool_call"
+	kindToolOutput    messageKind = "tool_output"
+	kindReasoning     messageKind = "reasoning"
+	kindRunCheckpoint messageKind = "run_checkpoint"
 )
 
 // messageEnvelope wraps a Message with the kind needed to decode it back
@@ -97,6 +105,8 @@ func kindOf(msg Message) (messageKind, error) {
 		return kindToolOutput, nil
 	case ReasoningMessage:
 		return kindReasoning, nil
+	case runCheckpointMessage:
+		return kindRunCheckpoint, nil
 	default:
 		return "", fmt.Errorf("ant: unknown message type %T", msg)
 	}
@@ -121,6 +131,9 @@ func (e messageEnvelope) decode() (Message, error) {
 		return m, json.Unmarshal(e.Data, &m)
 	case kindReasoning:
 		var m ReasoningMessage
+		return m, json.Unmarshal(e.Data, &m)
+	case kindRunCheckpoint:
+		var m runCheckpointMessage
 		return m, json.Unmarshal(e.Data, &m)
 	default:
 		return nil, fmt.Errorf("ant: unknown message kind %q", e.Kind)

@@ -187,7 +187,7 @@ func (a *Agent) Run(ctx context.Context, task string, opts ...RunOption) (Result
 
 	messages = append(messages, UserMessage{Content: task})
 
-	return a.run(ctx, messages, ro.eventHandler)
+	return a.run(ctx, messages, ro.eventHandler, runCheckpointMessage{})
 }
 
 // Resume continues a run paused by one or more pending tool calls. messages
@@ -206,7 +206,7 @@ func (a *Agent) Resume(ctx context.Context, messages Messages, results []ToolOut
 		pending[call.ToolCallID] = true
 	}
 
-	resumed := append(Messages(nil), messages...)
+	resumed, state := extractRunCheckpoint(messages)
 	for _, result := range results {
 		if !pending[result.ToolCallID] {
 			return Result{}, fmt.Errorf("ant: no pending tool call %q", result.ToolCallID)
@@ -219,14 +219,13 @@ func (a *Agent) Resume(ctx context.Context, messages Messages, results []ToolOut
 		return Result{}, fmt.Errorf("ant: %d pending tool call(s) missing a result", len(pending))
 	}
 
-	return a.run(ctx, resumed, ro.eventHandler)
+	return a.run(ctx, resumed, ro.eventHandler, state)
 }
 
 // run drives the agentic loop over messages until the model is done, a
 // tool call is left pending, or the turn limit is reached.
-func (a *Agent) run(ctx context.Context, messages Messages, eventHandler EventHandler) (Result, error) {
-	var totalTokens int
-	for turn := 1; turn <= a.maxTurns; turn++ {
+func (a *Agent) run(ctx context.Context, messages Messages, eventHandler EventHandler, state runCheckpointMessage) (Result, error) {
+	for turn := state.Turns + 1; turn <= a.maxTurns; turn++ {
 		res, err := a.model.Send(ctx, ModelRequest{
 			Messages: messages,
 			Tools:    a.assistantTools,
@@ -235,10 +234,11 @@ func (a *Agent) run(ctx context.Context, messages Messages, eventHandler EventHa
 			return Result{}, err
 		}
 
-		totalTokens += res.TotalTokens
-		if a.maxTokens > 0 && totalTokens > a.maxTokens {
+		state.TotalTokens += res.TotalTokens
+		if a.maxTokens > 0 && state.TotalTokens > a.maxTokens {
 			return Result{}, ErrMaxTokens
 		}
+		state.Turns = turn
 
 		messages = append(messages, res.Messages...)
 		turnMsgs := res.Messages
@@ -260,6 +260,7 @@ func (a *Agent) run(ctx context.Context, messages Messages, eventHandler EventHa
 		}
 
 		if pending {
+			messages = append(messages, state)
 			return Result{Messages: messages, Turns: turn, Pending: true}, nil
 		}
 
@@ -271,6 +272,22 @@ func (a *Agent) run(ctx context.Context, messages Messages, eventHandler EventHa
 	}
 
 	return Result{}, ErrMaxTurns
+}
+
+func extractRunCheckpoint(messages Messages) (Messages, runCheckpointMessage) {
+	resumed := make(Messages, 0, len(messages))
+	var state runCheckpointMessage
+
+	for _, message := range messages {
+		if saved, ok := message.(runCheckpointMessage); ok {
+			state = saved
+			continue
+		}
+
+		resumed = append(resumed, message)
+	}
+
+	return resumed, state
 }
 
 func formatResult(messages Messages) (res Result) {
